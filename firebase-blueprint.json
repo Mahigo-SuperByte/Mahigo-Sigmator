@@ -1,0 +1,146 @@
+{
+  "entities": {
+    "ZetammationsAccount": {
+      "title": "ZetammationsAccount",
+      "description": "Private Zetammations (Zeta Gammations) user authorization profile isolated from public paths.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "User display name shown in Zetammations profile header."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified account email address."
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["google", "password"],
+          "description": "Authentication provider used for Zetammations sign-in."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "email", "provider", "createdAt", "updatedAt"]
+    },
+    "LambdaFile": {
+      "title": "LambdaFile",
+      "description": "Downloaded file persisted from Puppeteer Chromium VM into the Lambdafiles File Explorer.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique Lambdafiles document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Downloaded file name displayed in Lambdafiles."
+        },
+        "folder": {
+          "type": "string",
+          "enum": ["Downloads", "Documents", "Media", "Archives"],
+          "description": "Target directory inside Lambdafiles Explorer."
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Detected MIME content type."
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "Exact file byte size."
+        },
+        "sourceUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Origin URL from Chromium VM download."
+        },
+        "sha256": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Hex SHA-256 digest of file contents."
+        },
+        "storageMode": {
+          "type": "string",
+          "enum": ["firestore", "vm-cache"],
+          "description": "Whether small file bytes are embedded directly in Firestore or served from VM cache."
+        },
+        "contentBase64": {
+          "type": "string",
+          "maxLength": 850000,
+          "description": "Base64 file payload when sizeBytes <= 600KB; empty string when cached on VM."
+        },
+        "serverFileId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Download artifact ID on the Sigmator VM server."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "folder",
+        "mimeType",
+        "sizeBytes",
+        "sourceUrl",
+        "sha256",
+        "storageMode",
+        "contentBase64",
+        "serverFileId",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/account": {
+      "schema": { "$ref": "#/entities/ZetammationsAccount" },
+      "description": "Owner-only Zetammations authorization profile containing user email PII."
+    },
+    "/users/{userId}/lambdafiles/{fileId}": {
+      "schema": { "$ref": "#/entities/LambdaFile" },
+      "description": "Per-user persistent Lambdafiles File Explorer entries captured from Puppeteer VM downloads."
+    }
+  }
+}

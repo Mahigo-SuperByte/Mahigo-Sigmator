@@ -1,0 +1,162 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidZetammationsAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'provider', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'provider', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 100
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.provider is string
+        && data.provider in ['google', 'password']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLambdaFile(data, userId, fileId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'name',
+          'folder',
+          'mimeType',
+          'sizeBytes',
+          'sourceUrl',
+          'sha256',
+          'storageMode',
+          'contentBase64',
+          'serverFileId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'name',
+          'folder',
+          'mimeType',
+          'sizeBytes',
+          'sourceUrl',
+          'sha256',
+          'storageMode',
+          'contentBase64',
+          'serverFileId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string
+        && data.id == fileId
+        && isValidId(data.id)
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 255
+        && data.folder is string
+        && data.folder in ['Downloads', 'Documents', 'Media', 'Archives']
+        && data.mimeType is string
+        && data.mimeType.size() >= 1
+        && data.mimeType.size() <= 120
+        && data.sizeBytes is int
+        && data.sizeBytes >= 0
+        && data.sizeBytes <= 52428800
+        && data.sourceUrl is string
+        && data.sourceUrl.size() <= 2048
+        && data.sha256 is string
+        && data.sha256.size() <= 64
+        && data.storageMode is string
+        && data.storageMode in ['firestore', 'vm-cache']
+        && data.contentBase64 is string
+        && data.contentBase64.size() <= 850000
+        && data.serverFileId is string
+        && data.serverFileId.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Zetammations Private Account Profile (PII isolated)
+    match /users/{userId}/private/account {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidZetammationsAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidZetammationsAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'provider', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Lambdafiles Persistent File Explorer Records
+    match /users/{userId}/lambdafiles/{fileId} {
+      allow get: if isValidId(userId)
+        && isValidId(fileId)
+        && isOwner(userId)
+        && existing().ownerId == request.auth.uid;
+      allow list: if isOwner(userId)
+        && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(userId)
+        && isValidId(fileId)
+        && isOwner(userId)
+        && isValidLambdaFile(incoming(), userId, fileId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidId(fileId)
+        && isOwner(userId)
+        && isValidLambdaFile(incoming(), userId, fileId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'folder', 'updatedAt']);
+      allow delete: if isValidId(userId)
+        && isValidId(fileId)
+        && isOwner(userId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

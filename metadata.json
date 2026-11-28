@@ -1,0 +1,8 @@
+{
+  "name": "Sigmator",
+  "description": "Real-time cloud website emulator powered by Puppeteer Chromium Turbo FPS streaming, WebAudeer virtual speakers, and hardware-accelerated graphics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
