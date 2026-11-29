@@ -1,18 +1,22 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Cpu, Globe, RefreshCw } from 'lucide-react';
 import type { DnsRecordInfo, PageStateInfo, VmSettings, VmTelemetry } from '../types/emulator';
 import { extractDomainLabel, formatBitrate } from '../utils/telemetry';
+import { buildBackendApiUrl } from '../utils/wsEndpoint';
+import { safeFetch } from '../utils/safeFetch';
 
 interface NetworkGpuInspectorProps {
   pageState: PageStateInfo;
   settings: VmSettings;
   telemetry: VmTelemetry;
+  apiOrigin: string;
 }
 
 export function NetworkGpuInspector({
   pageState,
   settings,
   telemetry,
+  apiOrigin,
 }: NetworkGpuInspectorProps) {
   const [lookupInput, setLookupInput] = useState(
     pageState.url ? extractDomainLabel(pageState.url) : 'wikipedia.org'
@@ -21,32 +25,63 @@ export function NetworkGpuInspector({
   const [dnsError, setDnsError] = useState<string | null>(null);
   const [loadingDns, setLoadingDns] = useState(false);
 
-  const runDnsLookup = async (domain: string) => {
+  const runDnsLookup = useCallback(async (domain: string) => {
     const clean = domain.trim();
     if (!clean) return;
     setLoadingDns(true);
     setDnsError(null);
     try {
-      const resp = await fetch(`/api/dns?domain=${encodeURIComponent(clean)}`);
-      const data = await resp.json();
-      if (!resp.ok) {
+      const apiUrl = buildBackendApiUrl(`/api/dns?domain=${encodeURIComponent(clean)}`, apiOrigin);
+      const resp = await safeFetch(apiUrl);
+      const ct = resp.headers.get('content-type') || '';
+      if (resp.ok && ct.includes('application/json')) {
+        const data = await resp.json();
+        setDnsInfo(data as DnsRecordInfo);
+        return;
+      }
+      if (resp.status >= 400 && resp.status < 500 && ct.includes('application/json')) {
+        const data = await resp.json();
         setDnsError(data.error || 'DNS resolution failed');
         setDnsInfo(null);
-      } else {
-        setDnsInfo(data as DnsRecordInfo);
+        return;
       }
+      throw new Error('Backend DNS endpoint unavailable');
     } catch {
-      setDnsError('Unable to reach DNS resolver endpoint.');
+      // Static CDN fallback: query Google Public DNS (DoH) directly from browser
+      try {
+        const hostOnly = clean.replace(/^https?:\/\//i, '').split('/')[0];
+        const doh = await safeFetch(
+          `https://dns.google/resolve?name=${encodeURIComponent(hostOnly)}&type=A`
+        );
+        if (!doh.ok) throw new Error('DoH request failed');
+        const json = (await doh.json()) as {
+          Answer?: Array<{ name: string; type: number; TTL: number; data: string }>;
+        };
+        const answers = json.Answer || [];
+        const ips = answers.filter((a) => a.type === 1).map((a) => a.data);
+        const cnameRecord = answers.find((a) => a.type === 5);
+        const minTtl = answers.length > 0 ? Math.min(...answers.map((a) => a.TTL)) : null;
+        setDnsInfo({
+          domain: hostOnly,
+          ips,
+          cname: cnameRecord ? cnameRecord.data.replace(/\.$/, '') : null,
+          ttl: minTtl,
+          provider: 'Google Public DNS (Direct DoH)',
+          resolvedAt: new Date().toISOString(),
+        });
+      } catch {
+        setDnsError('Unable to reach DNS resolver endpoint.');
+      }
     } finally {
       setLoadingDns(false);
     }
-  };
+  }, [apiOrigin]);
 
   useEffect(() => {
     const domain = pageState.url ? extractDomainLabel(pageState.url) : 'wikipedia.org';
     setLookupInput(domain);
     void runDnsLookup(domain);
-  }, [pageState.url]);
+  }, [pageState.url, runDnsLookup]);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();

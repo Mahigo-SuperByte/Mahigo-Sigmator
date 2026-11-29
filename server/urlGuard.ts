@@ -204,5 +204,7 @@ export function validateVmSettings(
         : current.webAudeerEnabled,
     audioBufferSize,
     networkProfile,
+    pointerLock:
+      typeof raw.pointerLock === 'boolean' ? raw.pointerLock : current.pointerLock,
   };
 }

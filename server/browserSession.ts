@@ -10,6 +10,7 @@ import {
   WS_FRAME_VIDEO,
   type ContextMenuTargetInfo,
   type DevicePreset,
+  type DownloadedFileEntry,
   type GpuInfo,
   type PageStateInfo,
   type VmSettings,
@@ -17,6 +18,7 @@ import {
 } from '../src/types/emulator';
 import { isBlockedIp, normalizeAndValidateUrl, validateVmSettings } from './urlGuard';
 import { getWebAudeerInitScript } from './webaudeerDriver';
+import { getPointerLockDriverScript } from './pointerLockDriver';
 import { buildCdpKeyEvent, type ClientKeyInput } from './keyboardMap';
 import {
   buildStealthUserAgentConfig,
@@ -26,7 +28,9 @@ import {
 import {
   downloadRemoteUrlToStore,
   ensureDownloadsBaseDir,
+  getStoredDownloadArtifact,
   registerCompletedDownload,
+  saveImportedFile,
 } from './downloadsStore';
 
 const CHROMIUM_CANDIDATES = [
@@ -59,6 +63,9 @@ export class BrowserSession {
   private cachedBrowserVersion = '155.0.8059.12';
   private isClosing = false;
   private screencastActive = false;
+  private vmPointerLocked = false;
+  private lockedMouseButtons = 0;
+  private pendingFileChooserBackendNodeId: number | null = null;
 
   private pageState: PageStateInfo = {
     url: '',
@@ -170,8 +177,9 @@ export class BrowserSession {
       'Accept-Language': 'en-US,en;q=0.9',
     });
 
-    // Harden browser identity across all frames (Turnstile / Captcha compatibility) & inject WebAudeer
+    // Harden browser identity across all frames (Turnstile / Captcha compatibility) & inject drivers
     await this.page.evaluateOnNewDocument(getBrowserIdentityHardeningScript());
+    await this.page.evaluateOnNewDocument(getPointerLockDriverScript());
     await this.page.evaluateOnNewDocument(
       getWebAudeerInitScript(this.settings.audioBufferSize)
     );
@@ -188,13 +196,18 @@ export class BrowserSession {
 
     this.page.on('framenavigated', async (frame) => {
       if (frame === this.page?.mainFrame()) {
+        this.vmPointerLocked = false;
+        this.pendingFileChooserBackendNodeId = null;
+        this.sendJson({ type: 'fileChooserClosed' });
         await this.syncPageMetadata();
+        await this.syncPointerLockDriver();
       }
     });
 
     this.page.on('load', async () => {
       this.pageState.isLoading = false;
       await this.syncPageMetadata();
+      await this.syncPointerLockDriver();
     });
 
     // Attach Browser CDP for persistent Lambdafiles download capture
@@ -282,8 +295,21 @@ export class BrowserSession {
       }
     });
 
-    // Attach CDP session for Network Conditions (Fast 4G), Turbo FPS Screencast, WebAudeer Bindings, & Direct Input
+    // Attach CDP session for Network Conditions (Fast 4G), Turbo FPS Screencast, File Chooser Interception, WebAudeer Bindings, & Direct Input
     this.cdp = await this.page.createCDPSession();
+    await this.cdp.send('Page.enable');
+    await this.cdp.send('DOM.enable');
+    await this.cdp.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => {});
+    this.cdp.on('Page.fileChooserOpened', (ev) => {
+      if (this.isClosing) return;
+      this.pendingFileChooserBackendNodeId =
+        typeof ev.backendNodeId === 'number' ? ev.backendNodeId : null;
+      this.sendJson({
+        type: 'fileChooserOpened',
+        isMultiple: ev.mode === 'selectMultiple',
+        targetTitle: this.pageState.title || this.pageState.url,
+      });
+    });
     await this.cdp.send('Network.enable');
     await this.applyUserAgentAndViewport();
     await this.applyNetworkProfile();
@@ -300,6 +326,7 @@ export class BrowserSession {
     await this.cdp.send('Performance.enable');
     await this.cdp.send('Runtime.addBinding', { name: '__webaudeerPcm' });
     await this.cdp.send('Runtime.addBinding', { name: '__webaudeerStats' });
+    await this.cdp.send('Runtime.addBinding', { name: '__sigmatorPointerState' });
 
     this.cdp.on('Runtime.bindingCalled', (event) => {
       if (event.name === '__webaudeerPcm' && this.settings.webAudeerEnabled) {
@@ -319,6 +346,10 @@ export class BrowserSession {
         } catch {
           // Ignore malformed stats payload
         }
+      } else if (event.name === '__sigmatorPointerState') {
+        const locked = event.payload === 'locked';
+        this.vmPointerLocked = locked;
+        this.sendJson({ type: 'vmPointerLockState', locked });
       }
     });
 
@@ -564,10 +595,61 @@ export class BrowserSession {
     await this.syncPageMetadata();
   }
 
+  private async syncPointerLockDriver(): Promise<void> {
+    if (!this.page || this.isClosing) return;
+    const enabled = this.settings.pointerLock;
+    for (const frame of this.page.frames()) {
+      await frame
+        .evaluate((isEnabled) => {
+          const bridge = (
+            window as unknown as {
+              __sigmatorPointerBridge?: { setEnabled: (v: boolean) => void };
+            }
+          ).__sigmatorPointerBridge;
+          bridge?.setEnabled(isEnabled);
+        }, enabled)
+        .catch(() => {});
+    }
+  }
+
+  public async setPointerLock(enabled: boolean): Promise<void> {
+    const nextEnabled = Boolean(enabled);
+    this.settings = validateVmSettings({ pointerLock: nextEnabled }, this.settings);
+    if (!nextEnabled) {
+      this.vmPointerLocked = false;
+      this.lockedMouseButtons = 0;
+    }
+    await this.syncPointerLockDriver();
+    if (nextEnabled && this.page && !this.isClosing) {
+      const cx = Math.round(this.settings.width / 2);
+      const cy = Math.round(this.settings.height / 2);
+      await this.page
+        .evaluate(
+          (px, py) => {
+            const bridge = (
+              window as unknown as {
+                __sigmatorPointerBridge?: {
+                  ensureLocked: (x: number, y: number) => boolean;
+                };
+              }
+            ).__sigmatorPointerBridge;
+            bridge?.ensureLocked(px, py);
+          },
+          cx,
+          cy
+        )
+        .catch(() => {});
+    }
+    this.sendJson({ type: 'settingsUpdated', settings: this.settings });
+  }
+
   public async dispatchMouse(msg: {
     action: 'move' | 'down' | 'up' | 'click';
     x: number;
     y: number;
+    deltaX?: number;
+    deltaY?: number;
+    locked?: boolean;
     button?: 'left' | 'right' | 'middle';
     clickCount?: number;
   }): Promise<void> {
@@ -579,12 +661,60 @@ export class BrowserSession {
 
     try {
       if (msg.action === 'move') {
+        if (
+          msg.locked &&
+          typeof msg.deltaX === 'number' &&
+          typeof msg.deltaY === 'number' &&
+          this.page
+        ) {
+          const dx = Math.round(msg.deltaX);
+          const dy = Math.round(msg.deltaY);
+          const buttons = this.lockedMouseButtons;
+          const frames = this.page.frames();
+          const lockedFrame = frames.find((f) => f === this.page?.mainFrame()) || frames[0];
+          if (lockedFrame) {
+            await lockedFrame
+              .evaluate(
+                (deltaX, deltaY, px, py, btns, allowAutoLock) => {
+                  const bridge = (
+                    window as unknown as {
+                      __sigmatorPointerBridge?: {
+                        ensureLocked: (cx: number, cy: number) => boolean;
+                        dispatchMove: (
+                          mx: number,
+                          my: number,
+                          cx: number,
+                          cy: number,
+                          b: number
+                        ) => void;
+                      };
+                    }
+                  ).__sigmatorPointerBridge;
+                  if (!bridge) return;
+                  if (allowAutoLock) {
+                    bridge.ensureLocked(px, py);
+                  }
+                  bridge.dispatchMove(deltaX, deltaY, px, py, btns);
+                },
+                dx,
+                dy,
+                x,
+                y,
+                buttons,
+                this.settings.pointerLock || this.vmPointerLocked
+              )
+              .catch(() => {});
+          }
+          return;
+        }
+
         await this.cdp.send('Input.dispatchMouseEvent', {
           type: 'mouseMoved',
           x,
           y,
         });
       } else if (msg.action === 'down') {
+        this.lockedMouseButtons |= buttonBit;
         await this.cdp.send('Input.dispatchMouseEvent', {
           type: 'mousePressed',
           x,
@@ -594,6 +724,7 @@ export class BrowserSession {
           clickCount: msg.clickCount || 1,
         });
       } else if (msg.action === 'up') {
+        this.lockedMouseButtons &= ~buttonBit;
         await this.cdp.send('Input.dispatchMouseEvent', {
           type: 'mouseReleased',
           x,
@@ -745,10 +876,141 @@ export class BrowserSession {
     } catch {}
   }
 
+  public async acceptFileChooser(payload: {
+    source: 'system' | 'lambdafiles';
+    fileId?: string;
+    filename?: string;
+    mimeType?: string;
+    contentBase64?: string;
+  }): Promise<void> {
+    if (this.isClosing) return;
+    try {
+      let diskPath: string | null = null;
+      let fileEntry: DownloadedFileEntry | null = null;
+
+      if (payload.source === 'system') {
+        if (!payload.contentBase64) {
+          throw new Error('No file content received for System import.');
+        }
+        fileEntry = saveImportedFile({
+          sessionSubdir: this.sessionId,
+          filename: payload.filename || 'import.bin',
+          mimeType: payload.mimeType,
+          contentBase64: payload.contentBase64,
+        });
+        const artifact = getStoredDownloadArtifact(fileEntry.serverFileId);
+        diskPath = artifact?.diskPath || null;
+        this.sendJson({ type: 'downloadCompleted', file: fileEntry });
+      } else if (payload.source === 'lambdafiles') {
+        if (payload.fileId) {
+          const artifact = getStoredDownloadArtifact(payload.fileId);
+          if (artifact && fs.existsSync(artifact.diskPath)) {
+            diskPath = artifact.diskPath;
+          }
+        }
+        if (!diskPath && payload.contentBase64) {
+          fileEntry = saveImportedFile({
+            sessionSubdir: this.sessionId,
+            filename: payload.filename || 'lambdafile.bin',
+            mimeType: payload.mimeType,
+            contentBase64: payload.contentBase64,
+          });
+          const artifact = getStoredDownloadArtifact(fileEntry.serverFileId);
+          diskPath = artifact?.diskPath || null;
+        }
+      }
+
+      if (!diskPath || !fs.existsSync(diskPath)) {
+        throw new Error('Unable to resolve file on disk for import.');
+      }
+
+      if (this.pendingFileChooserBackendNodeId !== null && this.cdp) {
+        const backendNodeId = this.pendingFileChooserBackendNodeId;
+        this.pendingFileChooserBackendNodeId = null;
+        await this.cdp.send('DOM.setFileInputFiles', {
+          files: [diskPath],
+          backendNodeId,
+        });
+        this.sendJson({ type: 'fileChooserClosed' });
+      } else if (this.page) {
+        const fileInputs = await this.page.$$('input[type="file"]');
+        if (fileInputs.length > 0) {
+          await fileInputs[0].uploadFile(diskPath);
+        }
+        this.sendJson({ type: 'fileChooserClosed' });
+      }
+    } catch (err) {
+      this.sendJson({
+        type: 'downloadError',
+        error: err instanceof Error ? err.message : 'Failed to import file.',
+      });
+      await this.cancelFileChooser();
+    }
+  }
+
+  public async cancelFileChooser(): Promise<void> {
+    this.pendingFileChooserBackendNodeId = null;
+    this.sendJson({ type: 'fileChooserClosed' });
+  }
+
+  public async copySelection(): Promise<void> {
+    if (!this.page || this.isClosing) return;
+    try {
+      const text = await this.page.evaluate(() => {
+        const sel = window.getSelection()?.toString() || '';
+        if (sel) return sel.slice(0, 50000);
+        const active = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+        if (
+          active &&
+          (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') &&
+          typeof active.selectionStart === 'number' &&
+          typeof active.selectionEnd === 'number' &&
+          active.selectionEnd > active.selectionStart
+        ) {
+          return active.value.slice(active.selectionStart, active.selectionEnd).slice(0, 50000);
+        }
+        return '';
+      });
+      if (text) {
+        this.sendJson({ type: 'clipboardText', text });
+      }
+    } catch {}
+  }
+
+  public async importFileToLambdafiles(payload: {
+    filename: string;
+    mimeType?: string;
+    contentBase64: string;
+  }): Promise<void> {
+    if (this.isClosing || !payload.contentBase64) return;
+    try {
+      const entry = saveImportedFile({
+        sessionSubdir: this.sessionId,
+        filename: payload.filename || 'import.bin',
+        mimeType: payload.mimeType,
+        contentBase64: payload.contentBase64,
+      });
+      this.sendJson({ type: 'downloadCompleted', file: entry });
+    } catch (err) {
+      this.sendJson({
+        type: 'downloadError',
+        error: err instanceof Error ? err.message : 'Failed to import file into Lambdafiles.',
+      });
+    }
+  }
+
   public async updateSettings(rawSettings: Partial<VmSettings>): Promise<void> {
     const prevAccel = this.settings.graphicsAcceleration;
     const prevBuf = this.settings.audioBufferSize;
     const prevPreset = this.settings.devicePreset;
+    const prevPointerLock = this.settings.pointerLock;
+    const prevFps = this.settings.turboFps;
+    const prevCodec = this.settings.codec;
+    const prevQuality = this.settings.quality;
+    const prevWidth = this.settings.width;
+    const prevHeight = this.settings.height;
+    const prevNet = this.settings.networkProfile;
+
     const next = validateVmSettings(rawSettings, this.settings);
     this.settings = next;
 
@@ -766,13 +1028,34 @@ export class BrowserSession {
       if (currentUrl) {
         await this.navigate(currentUrl);
       }
+      await this.syncPointerLockDriver();
       this.sendJson({ type: 'ready', settings: this.settings, pageState: this.pageState, telemetry: this.telemetry });
       return;
     }
 
-    await this.applyUserAgentAndViewport();
-    await this.applyNetworkProfile();
-    await this.startScreencast();
+    if (next.pointerLock !== prevPointerLock) {
+      await this.syncPointerLockDriver();
+      if (!next.pointerLock) {
+        this.vmPointerLocked = false;
+        this.lockedMouseButtons = 0;
+      }
+    }
+
+    if (next.width !== prevWidth || next.height !== prevHeight) {
+      await this.applyUserAgentAndViewport();
+    }
+    if (next.networkProfile !== prevNet) {
+      await this.applyNetworkProfile();
+    }
+    if (
+      next.turboFps !== prevFps ||
+      next.codec !== prevCodec ||
+      next.quality !== prevQuality ||
+      next.width !== prevWidth ||
+      next.height !== prevHeight
+    ) {
+      await this.startScreencast();
+    }
     this.sendJson({ type: 'settingsUpdated', settings: this.settings });
     this.sendJson({ type: 'telemetry', telemetry: this.telemetry });
   }

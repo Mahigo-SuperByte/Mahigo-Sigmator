@@ -3,18 +3,23 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
+  type FormEvent,
   type KeyboardEvent,
   type MouseEvent,
+  type MutableRefObject,
   type WheelEvent,
 } from 'react';
 import {
   AlertCircle,
   ArrowUpRight,
+  ClipboardPaste,
   Copy,
+  Crosshair,
   Download,
   FolderOpen,
   MonitorPlay,
   RotateCw,
+  ServerOff,
   Volume2,
 } from 'lucide-react';
 import type {
@@ -23,19 +28,27 @@ import type {
   PageStateInfo,
   VmSettings,
   VmTelemetry,
+  WsConnectionState,
 } from '../types/emulator';
+import { advanceVirtualCursor, scalePointerDelta } from '../utils/pointerLock';
 import {
   computeViewportScale,
   getRateLimitFallback,
   QUICK_LAUNCH_SITES,
 } from '../utils/telemetry';
+import { normalizeBackendUrl } from '../utils/wsEndpoint';
 
 interface EmulatorViewportProps {
+  canvasRef: MutableRefObject<HTMLCanvasElement | null>;
   pageState: PageStateInfo;
   settings: VmSettings;
   telemetry: VmTelemetry;
   wsConnected: boolean;
-  latestFrameRef: React.MutableRefObject<ImageBitmap | null>;
+  connectionState: WsConnectionState;
+  wsUrl: string;
+  configuredBackendUrl: string | null;
+  isPointerLocked: boolean;
+  latestFrameRef: MutableRefObject<ImageBitmap | null>;
   frameVersion: number;
   contextMenuTarget: ContextMenuTargetInfo | null;
   contextMenuScreenPos: { x: number; y: number } | null;
@@ -48,6 +61,9 @@ interface EmulatorViewportProps {
     action: 'move' | 'down' | 'up';
     x: number;
     y: number;
+    deltaX?: number;
+    deltaY?: number;
+    locked?: boolean;
     button: 'left' | 'right' | 'middle';
   }) => void;
   onWheel: (msg: { x: number; y: number; deltaX: number; deltaY: number }) => void;
@@ -61,7 +77,14 @@ interface EmulatorViewportProps {
     modifiers: number;
   }) => void;
   onPasteText: (text: string) => void;
+  onCopyVmSelection?: () => void;
+  onPasteFromClipboard?: () => void;
+  onRecordCopiedText?: (text: string) => void;
   onUnlockAudio: () => void;
+  onPointerLockChange: (locked: boolean) => void;
+  onUpdateBackendUrl: (url: string | null) => void;
+  onReconnectWs: () => void;
+  onOpenSettings: () => void;
   onContextInspect: (vmX: number, vmY: number, clientX: number, clientY: number) => void;
   onDismissContextMenu: () => void;
   onSaveToLambdafiles: (url: string, filename?: string) => void;
@@ -85,10 +108,15 @@ function getKeyModifiers(e: KeyboardEvent): number {
 }
 
 export function EmulatorViewport({
+  canvasRef,
   pageState,
   settings,
   telemetry,
   wsConnected,
+  connectionState,
+  wsUrl,
+  configuredBackendUrl,
+  isPointerLocked,
   latestFrameRef,
   frameVersion,
   contextMenuTarget,
@@ -102,7 +130,14 @@ export function EmulatorViewport({
   onWheel,
   onKey,
   onPasteText,
+  onCopyVmSelection,
+  onPasteFromClipboard,
+  onRecordCopiedText,
   onUnlockAudio,
+  onPointerLockChange,
+  onUpdateBackendUrl,
+  onReconnectWs,
+  onOpenSettings,
   onContextInspect,
   onDismissContextMenu,
   onSaveToLambdafiles,
@@ -111,11 +146,50 @@ export function EmulatorViewport({
 }: EmulatorViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasStageRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastMoveSentRef = useRef(0);
   const prevUrlRef = useRef(pageState.url);
+  const virtualCursorRef = useRef({ x: settings.width / 2, y: settings.height / 2 });
+  const deltaRemRef = useRef({ x: 0, y: 0 });
+  const pendingDeltaRef = useRef({ x: 0, y: 0 });
+  const nativePasteHandledRef = useRef(false);
+
   const [displaySize, setDisplaySize] = useState({ width: settings.width, height: settings.height });
   const [hasFocusedCanvas, setHasFocusedCanvas] = useState(false);
+  const [backendDraft, setBackendDraft] = useState(configuredBackendUrl || '');
+  const [backendErr, setBackendErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    setBackendDraft(configuredBackendUrl || '');
+  }, [configuredBackendUrl]);
+
+  // Listen to browser Pointer Lock API transitions
+  useEffect(() => {
+    const syncLockState = () => {
+      const locked = Boolean(canvasRef.current && document.pointerLockElement === canvasRef.current);
+      onPointerLockChange(locked);
+      deltaRemRef.current = { x: 0, y: 0 };
+      pendingDeltaRef.current = { x: 0, y: 0 };
+    };
+    const handleLockError = () => {
+      onPointerLockChange(false);
+    };
+
+    document.addEventListener('pointerlockchange', syncLockState);
+    document.addEventListener('pointerlockerror', handleLockError);
+    return () => {
+      document.removeEventListener('pointerlockchange', syncLockState);
+      document.removeEventListener('pointerlockerror', handleLockError);
+    };
+  }, [canvasRef, onPointerLockChange]);
+
+  // Exit browser pointer lock automatically if settings.pointerLock is disabled
+  useEffect(() => {
+    if (!settings.pointerLock && canvasRef.current && document.pointerLockElement === canvasRef.current) {
+      try {
+        document.exitPointerLock?.();
+      } catch {}
+    }
+  }, [canvasRef, settings.pointerLock]);
 
   // Focus canvas automatically when navigating to a new site unless user is typing in an input
   useEffect(() => {
@@ -126,7 +200,7 @@ export function EmulatorViewport({
       }
     }
     prevUrlRef.current = pageState.url;
-  }, [pageState.url]);
+  }, [canvasRef, pageState.url]);
 
   const showLaunchpad = !pageState.url && !pageState.isLoading;
 
@@ -176,11 +250,25 @@ export function EmulatorViewport({
     });
 
     return () => cancelAnimationFrame(rafId);
-  }, [frameVersion, latestFrameRef, settings.width, settings.height]);
+  }, [canvasRef, frameVersion, latestFrameRef, settings.width, settings.height]);
+
+  const requestCanvasPointerLock = () => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof canvas.requestPointerLock !== 'function') return;
+    try {
+      const maybePromise = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(() => {});
+      }
+    } catch {}
+  };
 
   const toVmCoords = (e: MouseEvent | WheelEvent) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
+    if (document.pointerLockElement === canvas) {
+      return virtualCursorRef.current;
+    }
     const rect = canvas.getBoundingClientRect();
     const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
     const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
@@ -191,11 +279,62 @@ export function EmulatorViewport({
   };
 
   const handleMouseMove = (e: MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    const locked = Boolean(canvas && document.pointerLockElement === canvas);
+
+    if (locked && canvas) {
+      const rect = canvas.getBoundingClientRect();
+      const scaled = scalePointerDelta(
+        e.movementX,
+        e.movementY,
+        deltaRemRef.current.x,
+        deltaRemRef.current.y,
+        rect.width,
+        rect.height,
+        settings.width,
+        settings.height
+      );
+      deltaRemRef.current = { x: scaled.remX, y: scaled.remY };
+      pendingDeltaRef.current = {
+        x: pendingDeltaRef.current.x + scaled.deltaX,
+        y: pendingDeltaRef.current.y + scaled.deltaY,
+      };
+
+      const now = performance.now();
+      if (now - lastMoveSentRef.current < 16) return;
+      lastMoveSentRef.current = now;
+
+      const dx = pendingDeltaRef.current.x;
+      const dy = pendingDeltaRef.current.y;
+      pendingDeltaRef.current = { x: 0, y: 0 };
+      if (dx === 0 && dy === 0) return;
+
+      virtualCursorRef.current = advanceVirtualCursor(
+        virtualCursorRef.current,
+        dx,
+        dy,
+        settings.width,
+        settings.height
+      );
+
+      onMouse({
+        action: 'move',
+        x: virtualCursorRef.current.x,
+        y: virtualCursorRef.current.y,
+        deltaX: dx,
+        deltaY: dy,
+        locked: true,
+        button: 'left',
+      });
+      return;
+    }
+
     const now = performance.now();
     if (now - lastMoveSentRef.current < 16) return; // Cap move events at ~60Hz
     lastMoveSentRef.current = now;
-    const { x, y } = toVmCoords(e);
-    onMouse({ action: 'move', x, y, button: 'left' });
+    const coords = toVmCoords(e);
+    virtualCursorRef.current = coords;
+    onMouse({ action: 'move', x: coords.x, y: coords.y, button: 'left' });
   };
 
   const handleMouseDown = (e: MouseEvent<HTMLCanvasElement>) => {
@@ -204,17 +343,24 @@ export function EmulatorViewport({
       onDismissContextMenu();
     }
     canvasRef.current?.focus();
-    const { x, y } = toVmCoords(e);
-    onMouse({ action: 'down', x, y, button: getButtonName(e.button) });
+    const coords = toVmCoords(e);
+    if (settings.pointerLock && e.button === 0 && document.pointerLockElement !== canvasRef.current) {
+      virtualCursorRef.current = coords;
+      requestCanvasPointerLock();
+    }
+    onMouse({ action: 'down', x: coords.x, y: coords.y, button: getButtonName(e.button) });
   };
 
   const handleMouseUp = (e: MouseEvent<HTMLCanvasElement>) => {
-    const { x, y } = toVmCoords(e);
-    onMouse({ action: 'up', x, y, button: getButtonName(e.button) });
+    const coords = toVmCoords(e);
+    onMouse({ action: 'up', x: coords.x, y: coords.y, button: getButtonName(e.button) });
   };
 
   const handleContextMenu = (e: MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
+    if (document.pointerLockElement === canvasRef.current) {
+      return;
+    }
     const { x, y } = toVmCoords(e);
     onContextInspect(x, y, e.clientX, e.clientY);
   };
@@ -227,7 +373,34 @@ export function EmulatorViewport({
   const handleKeyDown = (e: KeyboardEvent<HTMLCanvasElement>) => {
     if (e.key === 'Escape') {
       onDismissContextMenu();
+      if (canvasRef.current && document.pointerLockElement === canvasRef.current) {
+        try {
+          document.exitPointerLock?.();
+        } catch {}
+      }
     }
+
+    const isMod = (e.ctrlKey || e.metaKey) && !e.altKey;
+    const lowerKey = e.key.toLowerCase();
+    const isPasteShortcut = isMod && lowerKey === 'v';
+    const isCopyOrCutShortcut = isMod && (lowerKey === 'c' || lowerKey === 'x');
+
+    if (isCopyOrCutShortcut) {
+      onCopyVmSelection?.();
+    }
+
+    if (isPasteShortcut) {
+      nativePasteHandledRef.current = false;
+      e.stopPropagation();
+      onUnlockAudio();
+      setTimeout(() => {
+        if (!nativePasteHandledRef.current) {
+          onPasteFromClipboard?.();
+        }
+      }, 30);
+      return;
+    }
+
     if (e.key !== 'F12') {
       e.preventDefault();
       e.stopPropagation();
@@ -245,6 +418,11 @@ export function EmulatorViewport({
   };
 
   const handleKeyUp = (e: KeyboardEvent<HTMLCanvasElement>) => {
+    const isPasteShortcut = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'v';
+    if (isPasteShortcut) {
+      e.stopPropagation();
+      return;
+    }
     if (e.key !== 'F12') {
       e.preventDefault();
       e.stopPropagation();
@@ -261,11 +439,31 @@ export function EmulatorViewport({
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLCanvasElement>) => {
+    nativePasteHandledRef.current = true;
     const pasted = e.clipboardData?.getData('text');
     if (pasted) {
       e.preventDefault();
       onPasteText(pasted);
+    } else {
+      onPasteFromClipboard?.();
     }
+  };
+
+  const handleBackendFormSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = backendDraft.trim();
+    if (!trimmed) {
+      setBackendErr(null);
+      onUpdateBackendUrl(null);
+      return;
+    }
+    const normalized = normalizeBackendUrl(trimmed);
+    if (!normalized) {
+      setBackendErr('Enter a valid http(s):// or ws(s):// Sigmator VM server URL.');
+      return;
+    }
+    setBackendErr(null);
+    onUpdateBackendUrl(normalized);
   };
 
   return (
@@ -322,6 +520,75 @@ export function EmulatorViewport({
 
       {showLaunchpad ? (
         <div className="w-full max-w-5xl mx-auto px-4 py-6 overflow-y-auto">
+          {connectionState === 'offline' && (
+            <section
+              role="region"
+              aria-label="VM Backend Connection Required"
+              className="mb-6 bg-[#10151F] border border-amber-500/40 rounded-lg p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <ServerOff className="w-5 h-5 text-amber-400 mt-0.5 shrink-0" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-semibold text-slate-100">
+                      Puppeteer Chromium VM Server Offline
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                      Static CDN hosts (such as EdgeOne Pages) serve only the frontend UI and cannot host Chromium or WebSocket <span className="font-mono text-slate-300">{wsUrl}</span>. Start Sigmator&apos;s Node backend (<code className="font-mono text-slate-300">npm start</code>) locally or on a container host and connect below.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onReconnectWs}
+                    className="px-3 py-1.5 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-md transition-colors cursor-pointer"
+                  >
+                    Retry Connection
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md transition-colors cursor-pointer"
+                  >
+                    Settings
+                  </button>
+                </div>
+              </div>
+
+              <form onSubmit={handleBackendFormSubmit} className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={backendDraft}
+                  onChange={(e) => setBackendDraft(e.target.value)}
+                  placeholder="Enter Sigmator VM server URL (e.g. https://your-vm-server.example.com)"
+                  aria-label="Remote VM server URL"
+                  className="flex-1 min-w-[220px] px-3 py-1.5 bg-[#090C12] border border-slate-700 rounded-md text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="submit"
+                  className="px-3.5 py-1.5 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-md transition-colors cursor-pointer"
+                >
+                  Connect VM
+                </button>
+                {configuredBackendUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBackendDraft('');
+                      setBackendErr(null);
+                      onUpdateBackendUrl(null);
+                    }}
+                    className="px-3 py-1.5 text-xs text-slate-300 hover:text-slate-100 bg-slate-800 hover:bg-slate-700 rounded-md transition-colors cursor-pointer"
+                  >
+                    Reset URL
+                  </button>
+                )}
+              </form>
+              {backendErr && <p className="text-xs text-rose-400">{backendErr}</p>}
+            </section>
+          )}
+
           <div className="max-w-2xl mb-8">
             <p className="text-xs font-mono text-cyan-400 mb-2">
               Puppeteer Chromium VM · Fast 4G Network · WebAudeer Audio · Graphics Acceleration Enabled
@@ -375,7 +642,11 @@ export function EmulatorViewport({
         >
           <div
             className={`relative rounded-lg overflow-hidden border transition-colors bg-black ${
-              hasFocusedCanvas ? 'border-cyan-400/70' : 'border-slate-800'
+              isPointerLocked
+                ? 'border-cyan-400'
+                : hasFocusedCanvas
+                  ? 'border-cyan-400/70'
+                  : 'border-slate-800'
             }`}
             style={{ width: displaySize.width, height: displaySize.height }}
           >
@@ -396,22 +667,64 @@ export function EmulatorViewport({
               onFocus={() => setHasFocusedCanvas(true)}
               onBlur={() => setHasFocusedCanvas(false)}
               onContextMenu={handleContextMenu}
-              className="w-full h-full block cursor-default focus:outline-none"
+              className={`w-full h-full block focus:outline-none ${
+                settings.pointerLock ? 'cursor-crosshair' : 'cursor-default'
+              }`}
             />
 
             {!wsConnected && (
-              <div className="absolute inset-0 bg-slate-950/80 flex flex-col items-center justify-center gap-2 text-slate-300">
-                <MonitorPlay className="w-8 h-8 text-cyan-400" aria-hidden="true" />
-                <p className="text-sm font-medium">Connecting to Sigmator Chromium VM...</p>
+              <div className="absolute inset-0 bg-slate-950/85 flex flex-col items-center justify-center gap-3 p-6 text-center text-slate-300">
+                {connectionState === 'offline' ? (
+                  <>
+                    <ServerOff className="w-8 h-8 text-amber-400" aria-hidden="true" />
+                    <p className="text-sm font-semibold text-slate-100">
+                      Sigmator Chromium VM Disconnected
+                    </p>
+                    <p className="text-xs text-slate-400 max-w-md">
+                      Could not reach <span className="font-mono text-slate-300">{wsUrl}</span>. Configure a running VM backend in Settings or retry.
+                    </p>
+                    <div className="flex items-center gap-2 mt-1">
+                      <button
+                        type="button"
+                        onClick={onReconnectWs}
+                        className="px-3.5 py-1.5 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-md cursor-pointer"
+                      >
+                        Retry Connection
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onOpenSettings}
+                        className="px-3.5 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md cursor-pointer"
+                      >
+                        Configure Server
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <MonitorPlay className="w-8 h-8 text-cyan-400" aria-hidden="true" />
+                    <p className="text-sm font-medium">Connecting to Sigmator Chromium VM...</p>
+                  </>
+                )}
               </div>
             )}
           </div>
 
-          <div className="mt-2 flex items-center justify-between w-full text-xs text-slate-400 px-1">
+          <div className="mt-2 flex items-center justify-between w-full text-xs text-slate-400 px-1 gap-3">
             <span className="truncate max-w-md font-medium text-slate-300">
               {pageState.title || 'Sigmator Chromium VM'}
             </span>
             <div className="flex items-center gap-3 font-mono tabular-nums shrink-0">
+              {settings.pointerLock && (
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    isPointerLocked ? 'text-cyan-300' : 'text-amber-300'
+                  }`}
+                >
+                  <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
+                  {isPointerLocked ? 'Pointer Locked · Esc to release' : 'Pointer Lock Ready · Click screen'}
+                </span>
+              )}
               <span className="inline-flex items-center gap-1">
                 <Volume2 className="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
                 WebAudeer {telemetry.audioSampleRate / 1000} kHz
@@ -480,6 +793,7 @@ export function EmulatorViewport({
               type="button"
               role="menuitem"
               onClick={() => {
+                onRecordCopiedText?.(contextMenuTarget.selectionText);
                 void navigator.clipboard?.writeText(contextMenuTarget.selectionText).catch(() => {});
                 onDismissContextMenu();
               }}
@@ -489,10 +803,19 @@ export function EmulatorViewport({
               <span>Copy Selected Text</span>
             </button>
           )}
-          {(contextMenuTarget.linkHref ||
-            contextMenuTarget.imageSrc ||
-            contextMenuTarget.mediaSrc ||
-            contextMenuTarget.selectionText) && <div className="my-1 border-t border-slate-800" />}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onPasteFromClipboard?.();
+              onDismissContextMenu();
+            }}
+            className="w-full px-3 py-2 flex items-center gap-2 text-left hover:bg-slate-800 cursor-pointer"
+          >
+            <ClipboardPaste className="w-3.5 h-3.5 shrink-0 text-cyan-400" aria-hidden="true" />
+            <span>Paste</span>
+          </button>
+          <div className="my-1 border-t border-slate-800" />
 
           <button
             type="button"

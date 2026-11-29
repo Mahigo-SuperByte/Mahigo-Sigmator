@@ -2,6 +2,86 @@
 <html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      /* Immunize application against rogue browser extension errors (e.g. Urban VPN requests.js / executors / M_ID) */
+      (function() {
+        if (typeof window === 'undefined') return;
+        var rawFetch = window.fetch;
+        if (typeof rawFetch === 'function') {
+          window.__sigmatorNativeFetch = rawFetch.bind(window);
+        }
+
+        function isRogueExtensionError(err, source) {
+          var msg = (err && (err.message || String(err))) || '';
+          var stack = (err && err.stack) || '';
+          var src = source || '';
+          return (
+            msg.indexOf('M_ID') !== -1 ||
+            msg.indexOf('which has only a getter') !== -1 ||
+            stack.indexOf('chrome-extension://') !== -1 ||
+            src.indexOf('chrome-extension://') !== -1 ||
+            stack.indexOf('eppiocemhmnlbhjplcgkofciiegomcon') !== -1 ||
+            src.indexOf('eppiocemhmnlbhjplcgkofciiegomcon') !== -1
+          );
+        }
+
+        window.addEventListener('unhandledrejection', function(event) {
+          if (isRogueExtensionError(event.reason)) {
+            event.preventDefault();
+            if (typeof event.stopImmediatePropagation === 'function') {
+              event.stopImmediatePropagation();
+            }
+          }
+        });
+
+        window.addEventListener('error', function(event) {
+          if (isRogueExtensionError(event.error, event.filename)) {
+            event.preventDefault();
+            if (typeof event.stopImmediatePropagation === 'function') {
+              event.stopImmediatePropagation();
+            }
+          }
+        });
+
+        var activeFetch = rawFetch;
+        try {
+          Object.defineProperty(window, 'fetch', {
+            configurable: true,
+            enumerable: true,
+            get: function() {
+              return activeFetch;
+            },
+            set: function(newFetch) {
+              if (typeof newFetch === 'function') {
+                activeFetch = function() {
+                  var args = arguments;
+                  var that = this;
+                  try {
+                    var promise = newFetch.apply(that, args);
+                    if (promise && typeof promise.then === 'function') {
+                      return promise.catch(function(err) {
+                        if (isRogueExtensionError(err) && window.__sigmatorNativeFetch) {
+                          return window.__sigmatorNativeFetch.apply(that, args);
+                        }
+                        throw err;
+                      });
+                    }
+                    return promise;
+                  } catch (syncErr) {
+                    if (isRogueExtensionError(syncErr) && window.__sigmatorNativeFetch) {
+                      return window.__sigmatorNativeFetch.apply(that, args);
+                    }
+                    throw syncErr;
+                  }
+                };
+              } else {
+                activeFetch = newFetch;
+              }
+            }
+          });
+        } catch (_) {}
+      })();
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Sigmator — Cloud Website Emulator</title>
     <meta

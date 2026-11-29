@@ -12,6 +12,7 @@ import {
   Pencil,
   Search,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import {
   formatFileSize,
@@ -32,6 +33,7 @@ interface LambdafilesExplorerProps {
   onDownloadUrl: (url: string) => void;
   onRenameFile: (fileId: string, nextName: string, nextFolder: LambdaFileFolder) => void;
   onDeleteFile: (fileId: string) => void;
+  onOpenImportModal?: () => void;
   onOpenAuth: () => void;
   onSignOut: () => void;
 }
@@ -64,6 +66,7 @@ export function LambdafilesExplorer({
   onDownloadUrl,
   onRenameFile,
   onDeleteFile,
+  onOpenImportModal,
   onOpenAuth,
   onSignOut,
 }: LambdafilesExplorerProps) {
@@ -143,7 +146,18 @@ export function LambdafilesExplorer({
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
+            {onOpenImportModal && (
+              <button
+                type="button"
+                onClick={onOpenImportModal}
+                aria-label="Import File to Lambdafiles"
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md transition-colors cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
+                <span>Import File</span>
+              </button>
+            )}
             {authUser ? (
               <div className="flex items-center gap-3 bg-[#10151F] border border-slate-800 rounded-md px-3.5 py-2">
                 <div className="text-right">

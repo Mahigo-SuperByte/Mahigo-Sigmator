@@ -2,11 +2,15 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  ClipboardPaste,
+  Copy,
+  Crosshair,
   Globe,
   Home,
   Lock,
   RotateCw,
   SlidersHorizontal,
+  Upload,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -20,6 +24,7 @@ interface BrowserToolbarProps {
   isMuted: boolean;
   volume: number;
   rmsLevel: number;
+  isPointerLocked: boolean;
   onNavigate: (url: string) => void;
   onBack: () => void;
   onForward: () => void;
@@ -27,6 +32,10 @@ interface BrowserToolbarProps {
   onHome: () => void;
   onToggleMute: () => void;
   onChangeVolume: (vol: number) => void;
+  onTogglePointerLock: () => void;
+  onOpenImportModal: () => void;
+  onPasteFromClipboard: () => void;
+  onCopyUrl: () => void;
   onOpenSettings: () => void;
 }
 
@@ -38,6 +47,7 @@ export function BrowserToolbar({
   isMuted,
   volume,
   rmsLevel,
+  isPointerLocked,
   onNavigate,
   onBack,
   onForward,
@@ -45,9 +55,28 @@ export function BrowserToolbar({
   onHome,
   onToggleMute,
   onChangeVolume,
+  onTogglePointerLock,
+  onOpenImportModal,
+  onPasteFromClipboard,
+  onCopyUrl,
   onOpenSettings,
 }: BrowserToolbarProps) {
   const [address, setAddress] = useState(pageState.url || '');
+  const [copiedFeedback, setCopiedFeedback] = useState(false);
+  const [pastedFeedback, setPastedFeedback] = useState(false);
+
+  const handleCopyUrl = () => {
+    if (!pageState.url) return;
+    onCopyUrl();
+    setCopiedFeedback(true);
+    setTimeout(() => setCopiedFeedback(false), 1500);
+  };
+
+  const handlePaste = () => {
+    onPasteFromClipboard();
+    setPastedFeedback(true);
+    setTimeout(() => setPastedFeedback(false), 1500);
+  };
 
   useEffect(() => {
     setAddress(pageState.url || '');
@@ -133,10 +162,21 @@ export function BrowserToolbar({
         >
           Emulate
         </button>
+        {pageState.url && (
+          <button
+            type="button"
+            onClick={handleCopyUrl}
+            title={copiedFeedback ? 'URL Copied to Clipboard!' : 'Copy Website URL'}
+            aria-label="Copy website URL to clipboard"
+            className="p-1.5 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+          >
+            <Copy className={`w-3.5 h-3.5 ${copiedFeedback ? 'text-cyan-400' : ''}`} aria-hidden="true" />
+          </button>
+        )}
       </form>
 
       {/* Live Stream & WebAudeer Quick Controls */}
-      <div className="flex items-center gap-4 shrink-0">
+      <div className="flex items-center gap-3 shrink-0">
         <div className="hidden lg:flex items-center gap-2.5 text-xs font-mono tabular-nums text-slate-400">
           <span className={telemetry.fps > 0 ? 'text-cyan-300' : 'text-slate-400'}>
             {telemetry.fps} FPS
@@ -205,6 +245,48 @@ export function BrowserToolbar({
             />
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={onOpenImportModal}
+          disabled={!wsConnected}
+          aria-label="Import File from System or Lambdafiles"
+          title="Import file into website or Lambdafiles (Choose Lambdafiles or System)"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/80 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+        >
+          <Upload className="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
+          <span>Import File</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handlePaste}
+          disabled={!wsConnected}
+          aria-label="Paste text from clipboard into website"
+          title="Paste text from clipboard into active website input (Ctrl+V)"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/80 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+        >
+          <ClipboardPaste className={`w-3.5 h-3.5 ${pastedFeedback ? 'text-emerald-400' : 'text-cyan-400'}`} aria-hidden="true" />
+          <span>{pastedFeedback ? 'Pasted!' : 'Paste'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onTogglePointerLock}
+          aria-pressed={settings.pointerLock || isPointerLocked}
+          aria-label="Enable Lock Pointer in Puppeteer Emulator"
+          title="Toggle relative mouse pointer lock for 3D WebGL & FPS games (Esc to unlock)"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            isPointerLocked
+              ? 'bg-cyan-400 text-slate-950 border-cyan-300 font-semibold'
+              : settings.pointerLock
+                ? 'bg-cyan-400/15 text-cyan-300 border-cyan-400/60 hover:bg-cyan-400/25'
+                : 'text-slate-200 bg-slate-800/80 hover:bg-slate-700/80 border-slate-700/80'
+          }`}
+        >
+          <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>{isPointerLocked ? 'Pointer Locked' : 'Lock Pointer'}</span>
+        </button>
 
         <button
           type="button"

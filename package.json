@@ -11,7 +11,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "lint:rules": "eslint firestore.rules",
-    "test": "tsx --test server/downloadsStore.test.ts server/networkProfiles.test.ts server/urlGuard.test.ts server/keyboardMap.test.ts src/audio/resampler.test.ts src/utils/telemetry.test.ts"
+    "test": "tsx --test server/downloadsStore.test.ts server/networkProfiles.test.ts server/urlGuard.test.ts server/keyboardMap.test.ts src/audio/resampler.test.ts src/utils/telemetry.test.ts src/utils/wsEndpoint.test.ts src/utils/pointerLock.test.ts src/utils/safeFetch.test.ts src/utils/fileImport.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -36,7 +36,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",

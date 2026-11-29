@@ -4,6 +4,8 @@ export type DevicePreset = 'desktop' | 'laptop' | 'mobile';
 export type AudioBufferSize = 1024 | 2048 | 4096;
 export type NetworkProfile = 'fast4g' | 'slow4g' | 'fast3g' | 'unlimited';
 
+export type WsConnectionState = 'connecting' | 'connected' | 'offline';
+
 export interface VmSettings {
   graphicsAcceleration: boolean;
   turboFps: TurboFpsMode;
@@ -15,6 +17,7 @@ export interface VmSettings {
   webAudeerEnabled: boolean;
   audioBufferSize: AudioBufferSize;
   networkProfile: NetworkProfile;
+  pointerLock: boolean;
 }
 
 export const DEFAULT_VM_SETTINGS: VmSettings = {
@@ -28,6 +31,7 @@ export const DEFAULT_VM_SETTINGS: VmSettings = {
   webAudeerEnabled: true,
   audioBufferSize: 1024,
   networkProfile: 'fast4g',
+  pointerLock: false,
 };
 
 export interface GpuInfo {
@@ -120,6 +124,23 @@ export interface ContextMenuTargetInfo {
   isEditable: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+}
+
+export type FileImportSource = 'system' | 'lambdafiles';
+
+export interface FileChooserEventInfo {
+  isOpen: boolean;
+  isMultiple: boolean;
+  targetTitle?: string;
+}
+
+export interface FileImportPayload {
+  source: FileImportSource;
+  fileId?: string;
+  filename?: string;
+  mimeType?: string;
+  contentBase64?: string;
+  folder?: LambdaFileFolder;
 }
 
 // WebSocket Binary Frame Tags

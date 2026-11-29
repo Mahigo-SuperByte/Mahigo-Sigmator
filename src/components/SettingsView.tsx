@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Check, Cpu, Gauge, Monitor, Volume2, Wifi } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Check, Cpu, Crosshair, Gauge, Monitor, Server, Volume2, Wifi } from 'lucide-react';
 import type {
   AudioBufferSize,
   DevicePreset,
@@ -7,12 +7,19 @@ import type {
   StreamCodec,
   TurboFpsMode,
   VmSettings,
+  WsConnectionState,
 } from '../types/emulator';
+import { normalizeBackendUrl } from '../utils/wsEndpoint';
 
 interface SettingsViewProps {
   settings: VmSettings;
   wsConnected: boolean;
+  connectionState: WsConnectionState;
+  wsUrl: string;
+  configuredBackendUrl: string | null;
   onApplySettings: (next: VmSettings) => void;
+  onUpdateBackendUrl: (url: string | null) => void;
+  onReconnectWs: () => void;
 }
 
 const RESOLUTION_PRESETS: Array<{
@@ -38,18 +45,50 @@ const NETWORK_PRESETS: Array<{
   { id: 'unlimited', label: 'Direct', detail: '0ms Emulated · Unthrottled' },
 ];
 
-export function SettingsView({ settings, wsConnected, onApplySettings }: SettingsViewProps) {
+export function SettingsView({
+  settings,
+  wsConnected,
+  connectionState,
+  wsUrl,
+  configuredBackendUrl,
+  onApplySettings,
+  onUpdateBackendUrl,
+  onReconnectWs,
+}: SettingsViewProps) {
   const [draft, setDraft] = useState<VmSettings>({ ...settings });
   const [savedFeedback, setSavedFeedback] = useState(false);
+  const [backendInput, setBackendInput] = useState(configuredBackendUrl || '');
+  const [backendError, setBackendError] = useState<string | null>(null);
 
   useEffect(() => {
     setDraft({ ...settings });
   }, [settings]);
 
+  useEffect(() => {
+    setBackendInput(configuredBackendUrl || '');
+  }, [configuredBackendUrl]);
+
   const handleSave = () => {
     onApplySettings(draft);
     setSavedFeedback(true);
     setTimeout(() => setSavedFeedback(false), 1800);
+  };
+
+  const handleBackendSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = backendInput.trim();
+    if (!trimmed) {
+      setBackendError(null);
+      onUpdateBackendUrl(null);
+      return;
+    }
+    const normalized = normalizeBackendUrl(trimmed);
+    if (!normalized) {
+      setBackendError('Enter a valid http(s):// or ws(s):// Sigmator VM server URL.');
+      return;
+    }
+    setBackendError(null);
+    onUpdateBackendUrl(normalized);
   };
 
   return (
@@ -61,26 +100,134 @@ export function SettingsView({ settings, wsConnected, onApplySettings }: Setting
               Chromium VM & Graphics Settings
             </h1>
             <p className="text-sm text-slate-400 mt-1">
-              Configure hardware acceleration, Turbo FPS capture cadence, viewport dimensions, and WebAudeer audio driver.
+              Configure hardware acceleration, Pointer Lock, Turbo FPS capture cadence, viewport dimensions, and WebAudeer audio driver.
             </p>
           </div>
 
           <button
             type="button"
-            disabled={!wsConnected}
             onClick={handleSave}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-md transition-colors cursor-pointer"
           >
             {savedFeedback ? (
               <>
                 <Check className="w-4 h-4" aria-hidden="true" />
-                <span>Applied to VM</span>
+                <span>{wsConnected ? 'Applied to VM' : 'Saved Locally'}</span>
               </>
             ) : (
-              <span>Apply Settings</span>
+              <span>{wsConnected ? 'Apply Settings' : 'Save Settings'}</span>
             )}
           </button>
         </div>
+
+        {/* Sigmator VM Backend Endpoint Card */}
+        <section className="bg-[#10151F] border border-slate-800 rounded-lg p-5 space-y-3">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Server className="w-5 h-5 text-cyan-400 mt-0.5 shrink-0" aria-hidden="true" />
+              <div>
+                <h2 className="text-base font-semibold text-slate-100">
+                  Puppeteer VM Backend Server
+                </h2>
+                <p className="text-sm text-slate-400 mt-1">
+                  Active WebSocket target:{' '}
+                  <span className="font-mono text-xs text-slate-200 break-all">{wsUrl}</span>
+                  {' · '}
+                  <span
+                    className={
+                      connectionState === 'connected'
+                        ? 'text-emerald-400 font-medium'
+                        : connectionState === 'connecting'
+                          ? 'text-amber-300 font-medium'
+                          : 'text-rose-400 font-medium'
+                    }
+                  >
+                    {connectionState === 'connected'
+                      ? 'Connected'
+                      : connectionState === 'connecting'
+                        ? 'Connecting...'
+                        : 'Disconnected'}
+                  </span>
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onReconnectWs}
+              className="px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md transition-colors cursor-pointer shrink-0"
+            >
+              Reconnect
+            </button>
+          </div>
+
+          <form onSubmit={handleBackendSubmit} className="flex flex-wrap items-center gap-2 pt-1">
+            <input
+              type="text"
+              value={backendInput}
+              onChange={(e) => setBackendInput(e.target.value)}
+              placeholder="Optional remote VM URL (e.g. https://your-sigmator-server.example.com)"
+              aria-label="Sigmator VM backend server URL"
+              className="flex-1 min-w-[240px] px-3 py-2 bg-[#090C12] border border-slate-700 rounded-md text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-400"
+            />
+            <button
+              type="submit"
+              className="px-3.5 py-2 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-md transition-colors cursor-pointer"
+            >
+              Connect Endpoint
+            </button>
+            {configuredBackendUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBackendInput('');
+                  setBackendError(null);
+                  onUpdateBackendUrl(null);
+                }}
+                className="px-3 py-2 text-xs text-slate-300 hover:text-slate-100 bg-slate-800 hover:bg-slate-700 rounded-md transition-colors cursor-pointer"
+              >
+                Use Current Origin
+              </button>
+            )}
+          </form>
+          {backendError && <p className="text-xs text-rose-400">{backendError}</p>}
+        </section>
+
+        {/* Pointer Lock Card */}
+        <section className="bg-[#10151F] border border-slate-800 rounded-lg p-5">
+          <div className="flex items-start justify-between gap-6">
+            <div className="flex items-start gap-3">
+              <Crosshair className="w-5 h-5 text-cyan-400 mt-0.5 shrink-0" aria-hidden="true" />
+              <div>
+                <h2 className="text-base font-semibold text-slate-100">
+                  Lock Pointer in Puppeteer Emulator
+                </h2>
+                <p className="text-sm text-slate-400 mt-1 max-w-xl">
+                  Captures raw relative mouse deltas (movementX / movementY) and enables document.pointerLockElement inside the Chromium VM for 3D games, WebGL worlds, and FPS controls. Click the emulated screen to lock; press Esc to release.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={draft.pointerLock}
+              aria-label="Toggle Lock Pointer in Puppeteer Emulator"
+              onClick={() =>
+                setDraft((prev) => ({
+                  ...prev,
+                  pointerLock: !prev.pointerLock,
+                }))
+              }
+              className={`px-4 py-2 text-xs font-semibold rounded-md transition-colors shrink-0 cursor-pointer ${
+                draft.pointerLock
+                  ? 'bg-cyan-400 text-slate-950'
+                  : 'bg-slate-800 text-slate-300 border border-slate-700'
+              }`}
+            >
+              {draft.pointerLock ? 'Enabled' : 'Disabled'}
+            </button>
+          </div>
+        </section>
 
         {/* Graphics Acceleration Card */}
         <section className="bg-[#10151F] border border-slate-800 rounded-lg p-5">

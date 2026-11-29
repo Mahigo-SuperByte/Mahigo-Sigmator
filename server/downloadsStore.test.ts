@@ -8,6 +8,7 @@ import {
   getStoredDownloadArtifact,
   registerCompletedDownload,
   sanitizeDownloadFilename,
+  saveImportedFile,
 } from './downloadsStore';
 
 test('sanitizes filenames against path traversal and null bytes', () => {
@@ -52,4 +53,27 @@ test('registers confined downloads and blocks out-of-bounds paths', () => {
   });
 
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('saveImportedFile writes base64 buffer and creates valid entry in store', () => {
+  const content = 'Sigmator imported content';
+  const base64 = Buffer.from(content, 'utf8').toString('base64');
+  const entry = saveImportedFile({
+    sessionSubdir: 'unit_test_imports',
+    filename: 'imported-doc.json',
+    mimeType: 'application/json',
+    contentBase64: base64,
+  });
+
+  assert.equal(entry.name, 'imported-doc.json');
+  assert.equal(entry.folder, 'Documents');
+  assert.equal(entry.mimeType, 'application/json');
+  assert.equal(Buffer.from(entry.contentBase64, 'base64').toString('utf8'), content);
+  assert.equal(entry.sourceUrl, 'System File Import');
+
+  const artifact = getStoredDownloadArtifact(entry.serverFileId);
+  assert.ok(artifact);
+  assert.equal(fs.readFileSync(artifact.diskPath, 'utf8'), content);
+
+  fs.rmSync(path.dirname(artifact.diskPath), { recursive: true, force: true });
 });

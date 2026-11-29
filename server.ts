@@ -14,6 +14,13 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
     let chromiumPath = '';
     try {
@@ -159,8 +166,23 @@ async function startServer() {
           case 'paste':
             await session.insertText(String(msg.text || ''));
             break;
+          case 'copySelection':
+            await session.copySelection();
+            break;
+          case 'fileChooserAccept':
+            await session.acceptFileChooser(msg);
+            break;
+          case 'fileChooserCancel':
+            await session.cancelFileChooser();
+            break;
+          case 'importToLambdafiles':
+            await session.importFileToLambdafiles(msg);
+            break;
           case 'updateSettings':
             await session.updateSettings(msg.settings);
+            break;
+          case 'pointerLock':
+            await session.setPointerLock(Boolean(msg.enabled));
             break;
           case 'resetVm':
             await session.resetVm();

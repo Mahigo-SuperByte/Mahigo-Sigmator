@@ -45,6 +45,7 @@ test('clamps and validates VM settings safely', () => {
       height: 100,
       codec: 'png',
       networkProfile: 'slow4g',
+      pointerLock: true,
     },
     DEFAULT_VM_SETTINGS
   );
@@ -55,10 +56,12 @@ test('clamps and validates VM settings safely', () => {
   assert.equal(validated.height, 480);
   assert.equal(validated.codec, 'png');
   assert.equal(validated.networkProfile, 'slow4g');
+  assert.equal(validated.pointerLock, true);
 
   const fallback = validateVmSettings(
     { networkProfile: 'invalid-net' as unknown as 'fast4g' },
     DEFAULT_VM_SETTINGS
   );
   assert.equal(fallback.networkProfile, 'fast4g');
+  assert.equal(fallback.pointerLock, false);
 });

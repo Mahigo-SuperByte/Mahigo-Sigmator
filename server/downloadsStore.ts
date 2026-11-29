@@ -271,3 +271,33 @@ export async function downloadRemoteUrlToStore(
     mimeTypeHeader: resp.headers.get('content-type'),
   });
 }
+
+export function saveImportedFile(params: {
+  sessionSubdir?: string;
+  filename: string;
+  mimeType?: string | null;
+  contentBase64: string;
+}): DownloadedFileEntry {
+  const sessionDir = ensureDownloadsBaseDir(params.sessionSubdir || 'imports');
+  const safeName = sanitizeDownloadFilename(params.filename);
+  const diskFilename = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeName}`;
+  const diskPath = path.resolve(sessionDir, diskFilename);
+  if (!diskPath.startsWith(sessionDir + path.sep)) {
+    throw new Error('Blocked unsafe import output path.');
+  }
+
+  const buffer = Buffer.from(params.contentBase64, 'base64');
+  if (buffer.length > MAX_DOWNLOAD_FILE_BYTES) {
+    throw new Error('Imported file exceeds the 25 MB safety limit.');
+  }
+
+  fs.writeFileSync(diskPath, buffer);
+
+  return registerCompletedDownload({
+    baseDir: sessionDir,
+    filePath: diskPath,
+    suggestedFilename: safeName,
+    sourceUrl: 'System File Import',
+    mimeTypeHeader: params.mimeType,
+  });
+}
